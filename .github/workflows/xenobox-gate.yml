@@ -1,0 +1,39 @@
+name: xenobox-gate
+on: workflow_dispatch
+jobs:
+  macos-gate:
+    runs-on: xenoci-macos
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - name: Proxy for cargo/git
+        run: |
+          if [ -n "${http_proxy:-}" ]; then mkdir -p ~/.cargo; printf '[http]\nproxy = "%s"\ntimeout = 120\n' "$http_proxy" > ~/.cargo/config.toml; git config --global http.proxy "$http_proxy"; git config --global https.proxy "$http_proxy"; fi
+      - name: Toolchain
+        run: |
+          command -v cargo || curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy --component rustfmt
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+          command -v bun || curl -fsSL https://bun.sh/install | bash
+          echo "$HOME/.bun/bin" >> $GITHUB_PATH
+          curl -fsSL https://ziglang.org/download/0.17.0/zig-aarch64-macos-0.17.0.tar.xz | tar -xJ -C $HOME
+          echo "$HOME/zig-aarch64-macos-0.17.0" >> $GITHUB_PATH
+      - name: Prereqs
+        run: |
+          bun scripts/fetch-ffmpeg.mjs
+          bun install --cwd ui --frozen-lockfile
+          bun run --cwd ui build
+      - name: Gate
+        run: |
+          set +e
+          step(){ n=$1; shift; echo "::group::$n"; "$@"; rc=$?; echo "::endgroup::"; echo "__RC__$n=$rc" | tee -a gate-summary.txt; }
+          step fmt cargo fmt --manifest-path crates/ferryx-rd/Cargo.toml --all -- --check
+          step clippy cargo clippy --manifest-path crates/ferryx-rd/Cargo.toml --workspace --all-targets -- -D warnings
+          step rdtest cargo test --manifest-path crates/ferryx-rd/Cargo.toml --workspace
+          step relay cargo test --manifest-path crates/ferryx-rd/Cargo.toml -p ferryx-rd-host --features maho-relay relay
+          step appcli cargo check --manifest-path crates/ferryx-rd/Cargo.toml -p ferryx-rd-app --features cli --all-targets
+          step tauricheck cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+          step tauritest cargo test --manifest-path src-tauri/Cargo.toml --lib remote_desktop
+          (cd ui && step vitest bun --bun vitest run --maxWorkers=1 src/lib/remoteDesktop src/components/RemoteDesktop)
+          cat gate-summary.txt ui/gate-summary.txt 2>/dev/null
+          ! grep -h -v '=0$' gate-summary.txt ui/gate-summary.txt 2>/dev/null | grep -q .
