@@ -1,8 +1,0 @@
-name: xenobox-smoke
-on: workflow_dispatch
-jobs:
-  smoke:
-    runs-on: xenobox-macos-latest
-    timeout-minutes: 20
-    steps:
-      - run: sw_vers; uname -m; sysctl -n hw.ncpu; echo SMOKE_RC=0
